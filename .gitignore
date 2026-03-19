@@ -1,0 +1,17 @@
+.idea/
+.qtcreator/
+.vs/
+build/
+out/
+tmp_test/
+tmp_test2.zip
+*.user
+*.pro.user
+*.obj
+*.o
+*.exe
+*.dll
+*.pdb
+*.ilk
+*.log
+*.autosave
