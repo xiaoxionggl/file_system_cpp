@@ -1,10 +1,13 @@
 #include "FileManagerWidget.h"
 
 #include <QCheckBox>
+#include <QCoreApplication>
+#include <QDir>
 #include <QFileDialog>
 #include <QFileSystemModel>
 #include <QHeaderView>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -15,17 +18,41 @@
 #include <QTreeView>
 #include <QVBoxLayout>
 
-#include <QDir>
 #include <QFileInfo>
 
 #include <algorithm>
 #include <filesystem>
 
+#include "FileToolkit.h"
+
+namespace
+{
+QString demoShowcasePath()
+{
+    const QString currentCandidate = QDir::current().filePath(QStringLiteral("demo_showcase"));
+    if (QDir(currentCandidate).exists()) {
+        return QDir(currentCandidate).absolutePath();
+    }
+
+    QDir dir(QCoreApplication::applicationDirPath());
+    for (int i = 0; i < 4; ++i) {
+        const QString candidate = dir.filePath(QStringLiteral("demo_showcase"));
+        if (QDir(candidate).exists()) {
+            return QDir(candidate).absolutePath();
+        }
+        dir.cdUp();
+    }
+
+    return QStringLiteral("D:/000大学学习/大二下/刘慧勇 软件设计/filesystem/demo_showcase");
+}
+} // namespace
+
 FileManagerWidget::FileManagerWidget(QWidget *parent)
     : QWidget(parent), m_dirModel(new QFileSystemModel(this)), m_analyzer(new FileAnalyzer())
 {
     setupUi();
-    setCurrentDirectory(QDir::homePath());
+    const QString startPath = demoShowcasePath();
+    setCurrentDirectory(QDir(startPath).exists() ? startPath : QDir::homePath());
 }
 
 FileManagerWidget::~FileManagerWidget()
@@ -50,6 +77,12 @@ void FileManagerWidget::setupUi()
     auto *deepAnalyzeButton = new QPushButton(QStringLiteral("深度分析当前目录"), this);
     auto *sortButton = new QPushButton(QStringLiteral("按大小降序"), this);
     auto *sortTimeButton = new QPushButton(QStringLiteral("按时间降序"), this);
+    auto *openButton = new QPushButton(QStringLiteral("打开选中文件"), this);
+    auto *extractButton = new QPushButton(QStringLiteral("解压选中文件"), this);
+    auto *renameButton = new QPushButton(QStringLiteral("重命名选中文件"), this);
+    auto *deleteButton = new QPushButton(QStringLiteral("删除选中文件"), this);
+    auto *toggleHiddenButton = new QPushButton(QStringLiteral("切换隐藏属性"), this);
+    auto *toggleReadOnlyButton = new QPushButton(QStringLiteral("切换只读属性"), this);
     auto *hiddenButton = new QPushButton(QStringLiteral("仅显示隐藏文件"), this);
     auto *resetButton = new QPushButton(QStringLiteral("恢复当前目录"), this);
 
@@ -72,7 +105,7 @@ void FileManagerWidget::setupUi()
     m_treeView->setColumnHidden(3, true);
 
     m_table = new QTableWidget(this);
-    m_table->setColumnCount(8);
+    m_table->setColumnCount(9);
     m_table->setHorizontalHeaderLabels({
         QStringLiteral("文件名"),
         QStringLiteral("后缀"),
@@ -81,6 +114,7 @@ void FileManagerWidget::setupUi()
         QStringLiteral("大小(字节)"),
         QStringLiteral("最后修改时间"),
         QStringLiteral("隐藏"),
+        QStringLiteral("只读"),
         QStringLiteral("完整路径")
     });
     m_table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
@@ -101,6 +135,12 @@ void FileManagerWidget::setupUi()
     buttonLayout->addWidget(deepAnalyzeButton);
     buttonLayout->addWidget(sortButton);
     buttonLayout->addWidget(sortTimeButton);
+    buttonLayout->addWidget(openButton);
+    buttonLayout->addWidget(extractButton);
+    buttonLayout->addWidget(renameButton);
+    buttonLayout->addWidget(deleteButton);
+    buttonLayout->addWidget(toggleHiddenButton);
+    buttonLayout->addWidget(toggleReadOnlyButton);
     buttonLayout->addWidget(hiddenButton);
     buttonLayout->addWidget(resetButton);
     buttonLayout->addStretch();
@@ -116,14 +156,22 @@ void FileManagerWidget::setupUi()
     connect(deepAnalyzeButton, &QPushButton::clicked, this, &FileManagerWidget::deepAnalyzeCurrentDirectory);
     connect(sortButton, &QPushButton::clicked, this, &FileManagerWidget::sortBySizeDescending);
     connect(sortTimeButton, &QPushButton::clicked, this, &FileManagerWidget::sortByModifiedTimeDescending);
+    connect(openButton, &QPushButton::clicked, this, &FileManagerWidget::openSelectedFile);
+    connect(extractButton, &QPushButton::clicked, this, &FileManagerWidget::extractSelectedArchive);
+    connect(renameButton, &QPushButton::clicked, this, &FileManagerWidget::renameSelectedFile);
+    connect(deleteButton, &QPushButton::clicked, this, &FileManagerWidget::deleteSelectedFile);
+    connect(toggleHiddenButton, &QPushButton::clicked, this, &FileManagerWidget::toggleHiddenSelectedFile);
+    connect(toggleReadOnlyButton, &QPushButton::clicked, this, &FileManagerWidget::toggleReadOnlySelectedFile);
     connect(hiddenButton, &QPushButton::clicked, this, &FileManagerWidget::showOnlyHiddenFiles);
     connect(resetButton, &QPushButton::clicked, this, &FileManagerWidget::resetView);
     connect(m_treeView, &QTreeView::clicked, this, &FileManagerWidget::handleDirectorySelected);
+    connect(m_table, &QTableWidget::cellDoubleClicked, this, &FileManagerWidget::openFileFromDoubleClick);
 }
 
 void FileManagerWidget::chooseDirectory()
 {
-    const QString path = QFileDialog::getExistingDirectory(this, QStringLiteral("选择文件夹"), m_currentDirectory);
+    const QString initialDir = m_currentDirectory.isEmpty() ? demoShowcasePath() : m_currentDirectory;
+    const QString path = QFileDialog::getExistingDirectory(this, QStringLiteral("选择文件夹"), initialDir);
     if (!path.isEmpty()) {
         setCurrentDirectory(path);
     }
@@ -180,6 +228,159 @@ void FileManagerWidget::sortByModifiedTimeDescending()
         return left.lastModified > right.lastModified;
     });
     populateTable();
+}
+
+void FileManagerWidget::openSelectedFile()
+{
+    const int row = currentSelectedRow();
+    if (row < 0) {
+        QMessageBox::warning(this, QStringLiteral("提示"), QStringLiteral("请先在右侧列表中选择一个文件。"));
+        return;
+    }
+
+    QString message;
+    if (FileToolkit::openWithDefaultApplication(m_currentRecords[row].absolutePath, message)) {
+        m_summaryLabel->setText(message);
+    } else {
+        QMessageBox::warning(this, QStringLiteral("提示"), message);
+    }
+}
+
+void FileManagerWidget::openFileFromDoubleClick(int row, int column)
+{
+    Q_UNUSED(column);
+    if (row < 0 || row >= m_currentRecords.size()) {
+        return;
+    }
+
+    QString message;
+    if (FileToolkit::openWithDefaultApplication(m_currentRecords[row].absolutePath, message)) {
+        m_summaryLabel->setText(message);
+    }
+}
+
+void FileManagerWidget::extractSelectedArchive()
+{
+    const int row = currentSelectedRow();
+    if (row < 0) {
+        QMessageBox::warning(this, QStringLiteral("提示"), QStringLiteral("请先选择一个压缩文件。"));
+        return;
+    }
+
+    const QFileInfo info(m_currentRecords[row].absolutePath);
+    const QString suffix = info.suffix().toLower();
+    if (suffix != QStringLiteral("zip") && suffix != QStringLiteral("rar") && suffix != QStringLiteral("fpk")) {
+        QMessageBox::warning(this, QStringLiteral("提示"), QStringLiteral("当前仅支持解压 ZIP、RAR 和自定义打包文件。"));
+        return;
+    }
+
+    const QString outputDir = info.dir().filePath(info.completeBaseName() + QStringLiteral("-解压"));
+    QString packageKey;
+    if (suffix == QStringLiteral("fpk")) {
+        packageKey = QInputDialog::getText(
+            this,
+            QStringLiteral("输入密钥"),
+            QStringLiteral("请输入自定义打包文件的密钥："),
+            QLineEdit::Normal,
+            QStringLiteral("123"));
+        if (packageKey.trimmed().isEmpty()) {
+            return;
+        }
+    }
+
+    QString message;
+    if (FileToolkit::extractArchive(info.absoluteFilePath(), outputDir, packageKey, message)) {
+        m_summaryLabel->setText(message);
+    } else {
+        QMessageBox::warning(this, QStringLiteral("提示"), message);
+    }
+}
+
+void FileManagerWidget::toggleHiddenSelectedFile()
+{
+    const int row = currentSelectedRow();
+    if (row < 0) {
+        QMessageBox::warning(this, QStringLiteral("提示"), QStringLiteral("请先选择一个文件。"));
+        return;
+    }
+
+    const auto &record = m_currentRecords[row];
+    QString message;
+    if (FileToolkit::setHiddenAttribute(record.absolutePath, !record.hidden, message)) {
+        m_summaryLabel->setText(message);
+        refreshCurrentDirectory();
+    } else {
+        QMessageBox::warning(this, QStringLiteral("提示"), message);
+    }
+}
+
+void FileManagerWidget::toggleReadOnlySelectedFile()
+{
+    const int row = currentSelectedRow();
+    if (row < 0) {
+        QMessageBox::warning(this, QStringLiteral("提示"), QStringLiteral("请先选择一个文件。"));
+        return;
+    }
+
+    const auto &record = m_currentRecords[row];
+    QString message;
+    if (FileToolkit::setReadOnlyAttribute(record.absolutePath, !record.readOnly, message)) {
+        m_summaryLabel->setText(message);
+        refreshCurrentDirectory();
+    } else {
+        QMessageBox::warning(this, QStringLiteral("提示"), message);
+    }
+}
+
+void FileManagerWidget::renameSelectedFile()
+{
+    const int row = currentSelectedRow();
+    if (row < 0) {
+        QMessageBox::warning(this, QStringLiteral("提示"), QStringLiteral("请先选择一个文件。"));
+        return;
+    }
+
+    const QFileInfo info(m_currentRecords[row].absolutePath);
+    const QString newName = QInputDialog::getText(
+        this,
+        QStringLiteral("重命名"),
+        QStringLiteral("请输入新的文件名："),
+        QLineEdit::Normal,
+        info.fileName());
+
+    if (newName.trimmed().isEmpty() || newName == info.fileName()) {
+        return;
+    }
+
+    QString message;
+    if (FileToolkit::renameFile(info.absoluteFilePath(), newName.trimmed(), message)) {
+        m_summaryLabel->setText(message);
+        refreshCurrentDirectory();
+    } else {
+        QMessageBox::warning(this, QStringLiteral("提示"), message);
+    }
+}
+
+void FileManagerWidget::deleteSelectedFile()
+{
+    const int row = currentSelectedRow();
+    if (row < 0) {
+        QMessageBox::warning(this, QStringLiteral("提示"), QStringLiteral("请先选择一个文件。"));
+        return;
+    }
+
+    const auto answer = QMessageBox::question(this, QStringLiteral("确认删除"), QStringLiteral("确定要删除当前选中文件吗？"));
+    if (answer != QMessageBox::Yes) {
+        return;
+    }
+
+    QString message;
+    if (FileToolkit::deleteFile(m_currentRecords[row].absolutePath, message)) {
+        m_summaryLabel->setText(message);
+        refreshCurrentDirectory();
+    } else {
+        QMessageBox::warning(this, QStringLiteral("提示"), message);
+    }
 }
 
 void FileManagerWidget::showOnlyHiddenFiles()
@@ -252,6 +453,16 @@ void FileManagerWidget::populateTable()
         m_table->setItem(row, 4, new QTableWidgetItem(QString::number(static_cast<qulonglong>(record.size))));
         m_table->setItem(row, 5, new QTableWidgetItem(record.lastModified.toString("yyyy-MM-dd HH:mm:ss")));
         m_table->setItem(row, 6, new QTableWidgetItem(record.hidden ? QStringLiteral("是") : QStringLiteral("否")));
-        m_table->setItem(row, 7, new QTableWidgetItem(record.absolutePath));
+        m_table->setItem(row, 7, new QTableWidgetItem(record.readOnly ? QStringLiteral("是") : QStringLiteral("否")));
+        m_table->setItem(row, 8, new QTableWidgetItem(record.absolutePath));
     }
+}
+
+int FileManagerWidget::currentSelectedRow() const
+{
+    const auto selectedRanges = m_table->selectedRanges();
+    if (selectedRanges.isEmpty()) {
+        return -1;
+    }
+    return selectedRanges.first().topRow();
 }

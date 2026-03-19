@@ -1,5 +1,6 @@
 #include "TextFilterWidget.h"
 
+#include <QDir>
 #include <QFile>
 #include <QFileDialog>
 #include <QHBoxLayout>
@@ -24,6 +25,15 @@
 
 namespace
 {
+QString defaultDemoDirectory()
+{
+    const QString currentCandidate = QDir::current().filePath(QStringLiteral("demo_showcase"));
+    if (QDir(currentCandidate).exists()) {
+        return QDir(currentCandidate).absolutePath();
+    }
+    return QDir::currentPath();
+}
+
 // Jaccard 相似度：交集 / 并集，适合做一个简单的文本相似度演示。
 double jaccardSimilarity(const QString &leftText, const QString &rightText)
 {
@@ -87,6 +97,8 @@ void TextFilterWidget::setupUi()
     m_wordList = new QListWidget(this);
     m_wordList->addItems(m_engine->sampleLibrary());
 
+    m_tokenList = new QListWidget(this);
+
     m_thresholdSlider = new QSlider(Qt::Horizontal, this);
     m_thresholdSlider->setRange(1, 50);
     m_thresholdSlider->setValue(15);
@@ -100,9 +112,15 @@ void TextFilterWidget::setupUi()
 
     m_similarityLabel = new QLabel(QStringLiteral("当前相似度：未计算"), this);
 
+    auto *rightPanel = new QVBoxLayout();
+    rightPanel->addWidget(new QLabel(QStringLiteral("敏感词样本库："), this));
+    rightPanel->addWidget(m_wordList);
+    rightPanel->addWidget(new QLabel(QStringLiteral("分词与词频结果："), this));
+    rightPanel->addWidget(m_tokenList);
+
     topLayout->addWidget(m_inputEdit, 2);
     topLayout->addWidget(m_outputEdit, 2);
-    topLayout->addWidget(m_wordList, 1);
+    topLayout->addLayout(rightPanel, 1);
 
     compareLayout->addWidget(new QLabel(QStringLiteral("相似文本比对："), this));
     compareLayout->addWidget(m_compareEdit);
@@ -137,6 +155,8 @@ void TextFilterWidget::analyzeText()
     const TextFilterResult result = m_engine->analyzeText(text, threshold);
 
     m_outputEdit->setPlainText(result.maskedText);
+    m_tokenList->clear();
+    m_tokenList->addItems(result.tokenFrequencies);
     m_resultLabel->setText(QStringLiteral("命中词数：%1；匹配词：%2；匹配概率：%3；处理建议：%4")
                                .arg(result.matchCount)
                                .arg(result.matchedWords.join(QStringLiteral("、")))
@@ -146,7 +166,7 @@ void TextFilterWidget::analyzeText()
 
 void TextFilterWidget::loadTextFile()
 {
-    const QString filePath = QFileDialog::getOpenFileName(this, QStringLiteral("选择文本文件"), QString(), QStringLiteral("文本文件 (*.txt *.log *.csv);;所有文件 (*)"));
+    const QString filePath = QFileDialog::getOpenFileName(this, QStringLiteral("选择文本文件"), defaultDemoDirectory(), QStringLiteral("文本文件 (*.txt *.log *.csv);;所有文件 (*)"));
     if (filePath.isEmpty()) {
         return;
     }

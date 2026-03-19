@@ -13,6 +13,10 @@ struct TextFilterResult
     QString maskedText;
     // 命中的敏感词列表
     QStringList matchedWords;
+    // 分词结果
+    QStringList tokens;
+    // 词频统计摘要
+    QStringList tokenFrequencies;
     // 命中数量
     int matchCount = 0;
     // 粗略匹配概率，用于是否过滤的判断
@@ -36,6 +40,9 @@ private:
     QString normalizeLineEndings(const QString &text) const;
     // 把命中的词替换成 *
     QString applyMask(const QString &text, const QStringList &matchedWords) const;
+    // 对文本执行一个简单的最大正向匹配分词
+    QStringList tokenize(const QString &text) const;
 
     QStringList m_badWords;
+    QStringList m_dictionary;
 };

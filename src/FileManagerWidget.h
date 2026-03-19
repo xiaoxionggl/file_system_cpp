@@ -34,6 +34,20 @@ private slots:
     void sortBySizeDescending();
     // 按最后修改时间从新到旧排序
     void sortByModifiedTimeDescending();
+    // 调用系统默认软件打开选中文件
+    void openSelectedFile();
+    // 双击表格行时直接打开文件
+    void openFileFromDoubleClick(int row, int column);
+    // 解压选中的 ZIP/RAR 文件
+    void extractSelectedArchive();
+    // 修改选中文件的隐藏属性
+    void toggleHiddenSelectedFile();
+    // 修改选中文件的只读属性
+    void toggleReadOnlySelectedFile();
+    // 重命名选中文件
+    void renameSelectedFile();
+    // 删除选中文件
+    void deleteSelectedFile();
     // 只显示隐藏文件
     void showOnlyHiddenFiles();
     // 恢复到当前目录的原始浏览结果
@@ -44,6 +58,7 @@ private:
     void setCurrentDirectory(const QString &path);
     void loadDirectoryRecords(const QString &path, bool recursive, const QString &summaryPrefix);
     void populateTable();
+    int currentSelectedRow() const;
 
     QLineEdit *m_pathEdit = nullptr;
     QCheckBox *m_recursiveCheck = nullptr;

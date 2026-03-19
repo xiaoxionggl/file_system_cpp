@@ -1,0 +1,3 @@
+这是 archive_source 中的第二个文本文件。
+你可以先在高级处理页将 archive_source 打包成 ZIP，
+也可以直接使用已经准备好的 demo_bundle.zip 做解压演示。

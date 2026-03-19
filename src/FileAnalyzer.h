@@ -25,6 +25,8 @@ struct FileRecord
     QDateTime lastModified;
     // 是否为隐藏文件
     bool hidden = false;
+    // 是否为只读文件
+    bool readOnly = false;
 };
 
 class FileAnalyzer

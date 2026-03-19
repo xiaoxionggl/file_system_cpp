@@ -38,6 +38,7 @@ private slots:
 
 private:
     void setupUi();
+    QString defaultDemoDirectory() const;
     QString buildArchiveOutputPath() const;
     QString buildEncryptOutputPath(bool decryptMode) const;
     QString buildStegoOutputPath() const;
@@ -46,6 +47,7 @@ private:
     QListWidget *m_archiveList = nullptr;
     QComboBox *m_archiveTypeBox = nullptr;
     QLineEdit *m_archiveOutputEdit = nullptr;
+    QLineEdit *m_packageKeyEdit = nullptr;
 
     QLineEdit *m_encryptInputEdit = nullptr;
     QLineEdit *m_encryptOutputEdit = nullptr;

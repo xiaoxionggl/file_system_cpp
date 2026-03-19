@@ -1,21 +1,35 @@
 #include "FileToolkit.h"
 
+#include <algorithm>
 #include <QByteArray>
 #include <QColor>
 #include <QCryptographicHash>
+#include <QDataStream>
+#include <QDesktopServices>
+#include <QDir>
+#include <QDirIterator>
 #include <QFile>
+#include <QFileInfo>
 #include <QImage>
 #include <QProcess>
+#include <QRandomGenerator>
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
 #include <QStringConverter>
 #endif
 #include <QTextDocument>
 #include <QTextStream>
+#include <QUrl>
 
 #include <QPrinter>
 
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
+
 namespace
 {
+constexpr quint32 kCustomPackageMagic = 0x46504B31; // FPK1
+
 QString escapeForPowerShell(const QString &text)
 {
     QString escaped = text;
@@ -39,6 +53,11 @@ QByteArray transformBytes(const QByteArray &input, const QString &password)
         output[i] = input[i] ^ keyStream[i];
     }
     return output;
+}
+
+QByteArray passwordSignature(const QString &password)
+{
+    return QCryptographicHash::hash(QStringLiteral("fpk::") .toUtf8() + password.toUtf8(), QCryptographicHash::Sha256);
 }
 
 QVector<int> bytesToBits(const QByteArray &data)
@@ -102,6 +121,27 @@ QStringList splitCsvLine(const QString &line)
 
     result << current;
     return result;
+}
+
+QStringList expandInputFiles(const QStringList &inputPaths)
+{
+    QStringList files;
+    for (const auto &path : inputPaths) {
+        const QFileInfo info(path);
+        if (info.isFile()) {
+            files << info.absoluteFilePath();
+            continue;
+        }
+
+        if (info.isDir()) {
+            QDirIterator iterator(info.absoluteFilePath(), QDir::Files, QDirIterator::Subdirectories);
+            while (iterator.hasNext()) {
+                files << iterator.next();
+            }
+        }
+    }
+    files.removeDuplicates();
+    return files;
 }
 } // namespace
 
@@ -190,6 +230,260 @@ bool FileToolkit::createRarArchive(const QStringList &inputPaths, const QString 
 
     message = QStringLiteral("RAR 压缩包创建成功：%1").arg(outputRarPath);
     return true;
+}
+
+bool FileToolkit::createCustomPackage(const QStringList &inputPaths, const QString &outputPackagePath, const QString &password, QString &message)
+{
+    if (inputPaths.isEmpty()) {
+        message = QStringLiteral("请先选择要打包的文件或文件夹。");
+        return false;
+    }
+    if (outputPackagePath.trimmed().isEmpty()) {
+        message = QStringLiteral("请先指定自定义打包文件输出路径。");
+        return false;
+    }
+    if (password.trimmed().isEmpty()) {
+        message = QStringLiteral("自定义打包密钥不能为空。");
+        return false;
+    }
+
+    const QStringList files = expandInputFiles(inputPaths);
+    if (files.isEmpty()) {
+        message = QStringLiteral("没有可打包的文件。");
+        return false;
+    }
+
+    const QDir baseDir = QFileInfo(inputPaths.first()).isDir()
+        ? QDir(inputPaths.first())
+        : QFileInfo(inputPaths.first()).dir();
+
+    QFile outputFile(outputPackagePath);
+    if (!outputFile.open(QIODevice::WriteOnly)) {
+        message = QStringLiteral("无法创建自定义打包文件。");
+        return false;
+    }
+
+    QDataStream out(&outputFile);
+    out.setVersion(QDataStream::Qt_5_15);
+    out << kCustomPackageMagic;
+    out << passwordSignature(password);
+    out << static_cast<quint32>(files.size());
+
+    for (const auto &filePath : files) {
+        QFile inputFile(filePath);
+        if (!inputFile.open(QIODevice::ReadOnly)) {
+            message = QStringLiteral("读取文件失败：%1").arg(filePath);
+            return false;
+        }
+
+        const QByteArray data = inputFile.readAll();
+        const QByteArray encryptedData = transformBytes(data, password + QStringLiteral("#payload"));
+        QVector<QByteArray> chunks;
+        QVector<quint64> offsets;
+        quint64 offset = 0;
+        int power = 0;
+
+        // 采用 2^i 非等长切割，超过阈值后循环到较小块，避免尾部过大。
+        while (offset < static_cast<quint64>(encryptedData.size())) {
+            quint32 chunkSize = static_cast<quint32>(1u << qMin(power, 12));
+            if (chunkSize > 4096) {
+                chunkSize = 4096;
+            }
+            if (offset + chunkSize > static_cast<quint64>(encryptedData.size())) {
+                chunkSize = static_cast<quint32>(encryptedData.size() - static_cast<int>(offset));
+            }
+
+            offsets.push_back(offset);
+            chunks.push_back(encryptedData.mid(static_cast<int>(offset), static_cast<int>(chunkSize)));
+            offset += chunkSize;
+            power = (power + 1) % 10;
+        }
+
+        QVector<int> order;
+        order.reserve(chunks.size());
+        for (int i = 0; i < chunks.size(); ++i) {
+            order.push_back(i);
+        }
+        std::shuffle(order.begin(), order.end(), *QRandomGenerator::global());
+
+        const QString relativePath = baseDir.relativeFilePath(filePath);
+        const QByteArray encryptedPath = transformBytes(relativePath.toUtf8(), password + QStringLiteral("#path"));
+        out << encryptedPath;
+        out << static_cast<quint64>(data.size());
+        out << static_cast<quint32>(chunks.size());
+
+        for (int storedIndex = 0; storedIndex < order.size(); ++storedIndex) {
+            const int originalIndex = order[storedIndex];
+            out << static_cast<quint64>(offsets[originalIndex]);
+            out << static_cast<quint32>(chunks[originalIndex].size());
+            out << static_cast<quint32>(storedIndex);
+        }
+
+        for (int storedIndex = 0; storedIndex < order.size(); ++storedIndex) {
+            out << chunks[order[storedIndex]];
+        }
+    }
+
+    message = QStringLiteral("自定义打包文件创建成功：%1").arg(outputPackagePath);
+    return true;
+}
+
+bool FileToolkit::extractArchive(const QString &archivePath, const QString &outputDirPath, const QString &password, QString &message)
+{
+    if (archivePath.trimmed().isEmpty() || outputDirPath.trimmed().isEmpty()) {
+        message = QStringLiteral("请先选择压缩文件和解压输出目录。");
+        return false;
+    }
+
+    const QFileInfo info(archivePath);
+    const QString suffix = info.suffix().toLower();
+    QDir().mkpath(outputDirPath);
+
+    if (suffix == QStringLiteral("fpk")) {
+        if (password.trimmed().isEmpty()) {
+            message = QStringLiteral("解包自定义打包文件时必须输入密钥。");
+            return false;
+        }
+
+        QFile inputFile(archivePath);
+        if (!inputFile.open(QIODevice::ReadOnly)) {
+            message = QStringLiteral("无法打开自定义打包文件。");
+            return false;
+        }
+
+        QDataStream in(&inputFile);
+        in.setVersion(QDataStream::Qt_5_15);
+
+        quint32 magic = 0;
+        QByteArray storedSignature;
+        quint32 fileCount = 0;
+        in >> magic;
+        in >> storedSignature;
+        in >> fileCount;
+        if (magic != kCustomPackageMagic) {
+            message = QStringLiteral("自定义打包文件格式无效。");
+            return false;
+        }
+        if (storedSignature != passwordSignature(password)) {
+            message = QStringLiteral("密钥错误，无法解包该自定义打包文件。");
+            return false;
+        }
+
+        for (quint32 fileIndex = 0; fileIndex < fileCount; ++fileIndex) {
+            QByteArray encryptedPath;
+            quint64 originalSize = 0;
+            quint32 chunkCount = 0;
+            in >> encryptedPath;
+            in >> originalSize;
+            in >> chunkCount;
+
+            QVector<quint64> offsets(chunkCount);
+            QVector<quint32> sizes(chunkCount);
+            QVector<quint32> storedIndexes(chunkCount);
+            for (quint32 i = 0; i < chunkCount; ++i) {
+                in >> offsets[i];
+                in >> sizes[i];
+                in >> storedIndexes[i];
+            }
+
+            QVector<QByteArray> storedChunks(chunkCount);
+            for (quint32 i = 0; i < chunkCount; ++i) {
+                in >> storedChunks[i];
+            }
+
+            QByteArray reconstructed(static_cast<int>(originalSize), 0);
+            for (quint32 i = 0; i < chunkCount; ++i) {
+                const quint32 storedIndex = storedIndexes[i];
+                if (storedIndex >= static_cast<quint32>(storedChunks.size())) {
+                    message = QStringLiteral("自定义打包文件损坏。");
+                    return false;
+                }
+                const QByteArray &chunk = storedChunks[storedIndex];
+                std::copy(chunk.begin(), chunk.end(), reconstructed.begin() + static_cast<int>(offsets[i]));
+            }
+
+            const QByteArray decryptedData = transformBytes(reconstructed, password + QStringLiteral("#payload"));
+            const QString relativePath = QString::fromUtf8(transformBytes(encryptedPath, password + QStringLiteral("#path")));
+            const QString targetPath = QDir(outputDirPath).filePath(relativePath);
+            QDir().mkpath(QFileInfo(targetPath).dir().absolutePath());
+            QFile output(targetPath);
+            if (!output.open(QIODevice::WriteOnly)) {
+                message = QStringLiteral("解包输出文件失败：%1").arg(targetPath);
+                return false;
+            }
+            output.write(decryptedData);
+        }
+
+        message = QStringLiteral("自定义打包文件解包完成：%1").arg(outputDirPath);
+        return true;
+    }
+
+    if (suffix == QStringLiteral("zip")) {
+        const QString command = QStringLiteral(
+            "Expand-Archive -LiteralPath %1 -DestinationPath %2 -Force")
+                                    .arg(escapeForPowerShell(archivePath), escapeForPowerShell(outputDirPath));
+
+        QProcess process;
+        process.start(QStringLiteral("powershell.exe"),
+                      {QStringLiteral("-NoProfile"), QStringLiteral("-ExecutionPolicy"), QStringLiteral("Bypass"), QStringLiteral("-Command"), command});
+        if (!process.waitForFinished(-1)) {
+            message = QStringLiteral("ZIP 解压命令执行超时。");
+            return false;
+        }
+        if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
+            message = QString::fromLocal8Bit(process.readAllStandardError()).trimmed();
+            if (message.isEmpty()) {
+                message = QStringLiteral("ZIP 解压失败。");
+            }
+            return false;
+        }
+        message = QStringLiteral("ZIP 解压完成：%1").arg(outputDirPath);
+        return true;
+    }
+
+    if (suffix == QStringLiteral("rar")) {
+        QProcess probe;
+        probe.start(QStringLiteral("where"), {QStringLiteral("unrar")});
+        probe.waitForFinished();
+        const bool hasUnrar = probe.exitCode() == 0;
+
+        QProcess probeRar;
+        probeRar.start(QStringLiteral("where"), {QStringLiteral("rar")});
+        probeRar.waitForFinished();
+        const bool hasRar = probeRar.exitCode() == 0;
+
+        QString program;
+        if (hasUnrar) {
+            program = QStringLiteral("unrar");
+        } else if (hasRar) {
+            program = QStringLiteral("rar");
+        } else {
+            message = QStringLiteral("系统未找到 unrar.exe 或 rar.exe，无法解压 RAR。");
+            return false;
+        }
+
+        QProcess process;
+        process.start(program, {QStringLiteral("x"), QStringLiteral("-o+"), archivePath, outputDirPath});
+        if (!process.waitForFinished(-1)) {
+            message = QStringLiteral("RAR 解压命令执行超时。");
+            return false;
+        }
+        if (process.exitStatus() != QProcess::NormalExit || process.exitCode() > 1) {
+            message = QString::fromLocal8Bit(process.readAllStandardError()).trimmed();
+            if (message.isEmpty()) {
+                message = QString::fromLocal8Bit(process.readAllStandardOutput()).trimmed();
+            }
+            if (message.isEmpty()) {
+                message = QStringLiteral("RAR 解压失败。");
+            }
+            return false;
+        }
+        message = QStringLiteral("RAR 解压完成：%1").arg(outputDirPath);
+        return true;
+    }
+
+    message = QStringLiteral("当前仅支持解压 ZIP 和 RAR 文件。");
+    return false;
 }
 
 bool FileToolkit::encryptFile(const QString &inputPath, const QString &outputPath, const QString &password, QString &message)
@@ -520,5 +814,136 @@ bool FileToolkit::convertCsvToExcelXml(const QString &inputPath, const QString &
     out << xml;
 
     message = QStringLiteral("CSV 已转换为 Excel 可打开的 XML/XLS 文件：%1").arg(outputPath);
+    return true;
+}
+
+bool FileToolkit::setHiddenAttribute(const QString &path, bool hidden, QString &message)
+{
+    if (path.trimmed().isEmpty()) {
+        message = QStringLiteral("请先选择文件。");
+        return false;
+    }
+
+#ifdef Q_OS_WIN
+    const std::wstring nativePath = QDir::toNativeSeparators(path).toStdWString();
+    DWORD attrs = GetFileAttributesW(nativePath.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+        message = QStringLiteral("读取文件属性失败。");
+        return false;
+    }
+
+    if (hidden) {
+        attrs |= FILE_ATTRIBUTE_HIDDEN;
+    } else {
+        attrs &= ~FILE_ATTRIBUTE_HIDDEN;
+    }
+
+    if (!SetFileAttributesW(nativePath.c_str(), attrs)) {
+        message = QStringLiteral("修改隐藏属性失败。");
+        return false;
+    }
+#else
+    Q_UNUSED(hidden);
+    message = QStringLiteral("当前平台未实现隐藏属性修改。");
+    return false;
+#endif
+
+    message = hidden ? QStringLiteral("已设置为隐藏文件。") : QStringLiteral("已取消隐藏属性。");
+    return true;
+}
+
+bool FileToolkit::setReadOnlyAttribute(const QString &path, bool readOnly, QString &message)
+{
+    if (path.trimmed().isEmpty()) {
+        message = QStringLiteral("请先选择文件。");
+        return false;
+    }
+
+#ifdef Q_OS_WIN
+    const std::wstring nativePath = QDir::toNativeSeparators(path).toStdWString();
+    DWORD attrs = GetFileAttributesW(nativePath.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+        message = QStringLiteral("读取文件属性失败。");
+        return false;
+    }
+
+    if (readOnly) {
+        attrs |= FILE_ATTRIBUTE_READONLY;
+    } else {
+        attrs &= ~FILE_ATTRIBUTE_READONLY;
+    }
+
+    if (!SetFileAttributesW(nativePath.c_str(), attrs)) {
+        message = QStringLiteral("修改只读属性失败。");
+        return false;
+    }
+#else
+    QFile file(path);
+    auto permissions = file.permissions();
+    if (readOnly) {
+        permissions &= ~(QFileDevice::WriteOwner | QFileDevice::WriteUser | QFileDevice::WriteGroup | QFileDevice::WriteOther);
+    } else {
+        permissions |= QFileDevice::WriteOwner;
+    }
+    if (!file.setPermissions(permissions)) {
+        message = QStringLiteral("修改只读属性失败。");
+        return false;
+    }
+#endif
+
+    message = readOnly ? QStringLiteral("已设置为只读文件。") : QStringLiteral("已取消只读属性。");
+    return true;
+}
+
+bool FileToolkit::openWithDefaultApplication(const QString &path, QString &message)
+{
+    if (path.trimmed().isEmpty()) {
+        message = QStringLiteral("请先选择文件。");
+        return false;
+    }
+
+    const bool ok = QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+    message = ok ? QStringLiteral("已调用系统默认程序打开文件。") : QStringLiteral("调用系统默认程序打开失败。");
+    return ok;
+}
+
+bool FileToolkit::renameFile(const QString &path, const QString &newName, QString &message)
+{
+    if (path.trimmed().isEmpty() || newName.trimmed().isEmpty()) {
+        message = QStringLiteral("文件路径或新名称不能为空。");
+        return false;
+    }
+
+    const QFileInfo info(path);
+    const QString targetPath = info.dir().filePath(newName);
+    if (QFile::exists(targetPath)) {
+        message = QStringLiteral("目标名称已存在，请换一个名称。");
+        return false;
+    }
+
+    QFile file(path);
+    if (!file.rename(targetPath)) {
+        message = QStringLiteral("重命名失败。");
+        return false;
+    }
+
+    message = QStringLiteral("文件已重命名为：%1").arg(newName);
+    return true;
+}
+
+bool FileToolkit::deleteFile(const QString &path, QString &message)
+{
+    if (path.trimmed().isEmpty()) {
+        message = QStringLiteral("请先选择文件。");
+        return false;
+    }
+
+    QFile file(path);
+    if (!file.remove()) {
+        message = QStringLiteral("删除文件失败。");
+        return false;
+    }
+
+    message = QStringLiteral("文件已删除。");
     return true;
 }

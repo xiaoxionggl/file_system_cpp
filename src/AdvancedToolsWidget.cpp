@@ -1,6 +1,7 @@
 #include "AdvancedToolsWidget.h"
 
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QGroupBox>
@@ -34,6 +35,8 @@ void AdvancedToolsWidget::setupUi()
     m_archiveTypeBox = new QComboBox(this);
     m_archiveTypeBox->addItem(QStringLiteral("ZIP 压缩包"));
     m_archiveTypeBox->addItem(QStringLiteral("RAR 压缩包（需 WinRAR）"));
+    m_archiveTypeBox->addItem(QStringLiteral("自定义打包(.fpk)"));
+    m_packageKeyEdit = new QLineEdit(QStringLiteral("123"), this);
     m_archiveList = new QListWidget(this);
     m_archiveOutputEdit = new QLineEdit(this);
     m_archiveOutputEdit->setPlaceholderText(QStringLiteral("输出压缩包路径，例如 D:/demo/archive.zip 或 archive.rar"));
@@ -41,15 +44,17 @@ void AdvancedToolsWidget::setupUi()
     auto *addFilesButton = new QPushButton(QStringLiteral("添加文件"), this);
     auto *addFolderButton = new QPushButton(QStringLiteral("添加文件夹"), this);
     auto *clearArchiveButton = new QPushButton(QStringLiteral("清空列表"), this);
-    auto *zipButton = new QPushButton(QStringLiteral("创建 ZIP 压缩包"), this);
+    auto *zipButton = new QPushButton(QStringLiteral("执行打包/压缩"), this);
 
     archiveButtonLayout->addWidget(addFilesButton);
     archiveButtonLayout->addWidget(addFolderButton);
     archiveButtonLayout->addWidget(clearArchiveButton);
     archiveButtonLayout->addWidget(zipButton);
 
-    archiveLayout->addWidget(new QLabel(QStringLiteral("支持单个文件或多个文件/文件夹打包。ZIP 使用系统内置能力，RAR 依赖外部 WinRAR。"), this));
+    archiveLayout->addWidget(new QLabel(QStringLiteral("支持 ZIP、RAR 和自定义打包。自定义打包采用非等长切片并打乱顺序，并结合密钥保护文件内容。默认密钥为 123，可自行修改。"), this));
     archiveLayout->addWidget(m_archiveTypeBox);
+    archiveLayout->addWidget(new QLabel(QStringLiteral("自定义打包密钥："), this));
+    archiveLayout->addWidget(m_packageKeyEdit);
     archiveLayout->addWidget(m_archiveList);
     archiveLayout->addWidget(m_archiveOutputEdit);
     archiveLayout->addLayout(archiveButtonLayout);
@@ -147,7 +152,7 @@ void AdvancedToolsWidget::setupUi()
 
 void AdvancedToolsWidget::addFilesToArchive()
 {
-    const QStringList files = QFileDialog::getOpenFileNames(this, QStringLiteral("选择要打包的文件"));
+    const QStringList files = QFileDialog::getOpenFileNames(this, QStringLiteral("选择要打包的文件"), defaultDemoDirectory());
     for (const auto &file : files) {
         m_archiveList->addItem(file);
     }
@@ -158,7 +163,7 @@ void AdvancedToolsWidget::addFilesToArchive()
 
 void AdvancedToolsWidget::addFolderToArchive()
 {
-    const QString folder = QFileDialog::getExistingDirectory(this, QStringLiteral("选择要打包的文件夹"));
+    const QString folder = QFileDialog::getExistingDirectory(this, QStringLiteral("选择要打包的文件夹"), defaultDemoDirectory());
     if (!folder.isEmpty()) {
         m_archiveList->addItem(folder);
         m_archiveOutputEdit->setText(buildArchiveOutputPath());
@@ -183,8 +188,10 @@ void AdvancedToolsWidget::createZipArchive()
     bool ok = false;
     if (m_archiveTypeBox->currentIndex() == 0) {
         ok = FileToolkit::createZipArchive(inputs, outputPath, message);
-    } else {
+    } else if (m_archiveTypeBox->currentIndex() == 1) {
         ok = FileToolkit::createRarArchive(inputs, outputPath, message);
+    } else {
+        ok = FileToolkit::createCustomPackage(inputs, outputPath, m_packageKeyEdit->text().trimmed().isEmpty() ? QStringLiteral("123") : m_packageKeyEdit->text().trimmed(), message);
     }
 
     if (ok) {
@@ -196,7 +203,7 @@ void AdvancedToolsWidget::createZipArchive()
 
 void AdvancedToolsWidget::chooseEncryptionInput()
 {
-    const QString path = QFileDialog::getOpenFileName(this, QStringLiteral("选择输入文件"));
+    const QString path = QFileDialog::getOpenFileName(this, QStringLiteral("选择输入文件"), defaultDemoDirectory());
     if (!path.isEmpty()) {
         m_encryptInputEdit->setText(path);
         m_encryptOutputEdit->setText(buildEncryptOutputPath(false));
@@ -205,7 +212,7 @@ void AdvancedToolsWidget::chooseEncryptionInput()
 
 void AdvancedToolsWidget::chooseEncryptionOutput()
 {
-    const QString path = QFileDialog::getSaveFileName(this, QStringLiteral("选择输出文件"));
+    const QString path = QFileDialog::getSaveFileName(this, QStringLiteral("选择输出文件"), m_encryptOutputEdit->text().trimmed().isEmpty() ? defaultDemoDirectory() : m_encryptOutputEdit->text().trimmed());
     if (!path.isEmpty()) {
         m_encryptOutputEdit->setText(path);
     }
@@ -238,7 +245,7 @@ void AdvancedToolsWidget::decryptFile()
 
 void AdvancedToolsWidget::chooseStegoInput()
 {
-    const QString path = QFileDialog::getOpenFileName(this, QStringLiteral("选择 PNG 图片"), QString(), QStringLiteral("PNG 图片 (*.png)"));
+    const QString path = QFileDialog::getOpenFileName(this, QStringLiteral("选择 PNG 图片"), defaultDemoDirectory(), QStringLiteral("PNG 图片 (*.png)"));
     if (!path.isEmpty()) {
         m_stegoInputEdit->setText(path);
         m_stegoOutputEdit->setText(buildStegoOutputPath());
@@ -247,7 +254,7 @@ void AdvancedToolsWidget::chooseStegoInput()
 
 void AdvancedToolsWidget::chooseStegoOutput()
 {
-    const QString path = QFileDialog::getSaveFileName(this, QStringLiteral("选择输出 PNG"), QString(), QStringLiteral("PNG 图片 (*.png)"));
+    const QString path = QFileDialog::getSaveFileName(this, QStringLiteral("选择输出 PNG"), m_stegoOutputEdit->text().trimmed().isEmpty() ? defaultDemoDirectory() : m_stegoOutputEdit->text().trimmed(), QStringLiteral("PNG 图片 (*.png)"));
     if (!path.isEmpty()) {
         m_stegoOutputEdit->setText(path);
     }
@@ -277,7 +284,7 @@ void AdvancedToolsWidget::extractSecretText()
 
 void AdvancedToolsWidget::chooseConvertInput()
 {
-    const QString path = QFileDialog::getOpenFileName(this, QStringLiteral("选择源文件"));
+    const QString path = QFileDialog::getOpenFileName(this, QStringLiteral("选择源文件"), defaultDemoDirectory());
     if (!path.isEmpty()) {
         m_convertInputEdit->setText(path);
         m_convertOutputEdit->setText(buildConvertOutputPath());
@@ -286,7 +293,7 @@ void AdvancedToolsWidget::chooseConvertInput()
 
 void AdvancedToolsWidget::chooseConvertOutput()
 {
-    const QString path = QFileDialog::getSaveFileName(this, QStringLiteral("选择输出文件"));
+    const QString path = QFileDialog::getSaveFileName(this, QStringLiteral("选择输出文件"), m_convertOutputEdit->text().trimmed().isEmpty() ? defaultDemoDirectory() : m_convertOutputEdit->text().trimmed());
     if (!path.isEmpty()) {
         m_convertOutputEdit->setText(path);
     }
@@ -328,6 +335,25 @@ void AdvancedToolsWidget::refreshDerivedOutputNames()
     }
 }
 
+QString AdvancedToolsWidget::defaultDemoDirectory() const
+{
+    const QString currentCandidate = QDir::current().filePath(QStringLiteral("demo_showcase"));
+    if (QDir(currentCandidate).exists()) {
+        return QDir(currentCandidate).absolutePath();
+    }
+
+    QDir dir(QCoreApplication::applicationDirPath());
+    for (int i = 0; i < 4; ++i) {
+        const QString candidate = dir.filePath(QStringLiteral("demo_showcase"));
+        if (QDir(candidate).exists()) {
+            return QDir(candidate).absolutePath();
+        }
+        dir.cdUp();
+    }
+
+    return QStringLiteral("D:/000大学学习/大二下/刘慧勇 软件设计/filesystem/demo_showcase");
+}
+
 QString AdvancedToolsWidget::buildArchiveOutputPath() const
 {
     if (m_archiveList->count() == 0) {
@@ -335,8 +361,15 @@ QString AdvancedToolsWidget::buildArchiveOutputPath() const
     }
 
     const QFileInfo info(m_archiveList->item(0)->text());
-    const QString suffix = m_archiveTypeBox->currentIndex() == 0 ? QStringLiteral(".zip") : QStringLiteral(".rar");
-    return info.dir().filePath(info.completeBaseName() + QStringLiteral("-压缩包") + suffix);
+    QString suffix = QStringLiteral(".zip");
+    QString postfix = QStringLiteral("-压缩包");
+    if (m_archiveTypeBox->currentIndex() == 1) {
+        suffix = QStringLiteral(".rar");
+    } else if (m_archiveTypeBox->currentIndex() == 2) {
+        suffix = QStringLiteral(".fpk");
+        postfix = QStringLiteral("-自定义打包");
+    }
+    return info.dir().filePath(info.completeBaseName() + postfix + suffix);
 }
 
 QString AdvancedToolsWidget::buildEncryptOutputPath(bool decryptMode) const

@@ -33,5 +33,6 @@ private:
     QLabel *m_resultLabel = nullptr;
     QLabel *m_similarityLabel = nullptr;
     QListWidget *m_wordList = nullptr;
+    QListWidget *m_tokenList = nullptr;
     QSlider *m_thresholdSlider = nullptr;
 };

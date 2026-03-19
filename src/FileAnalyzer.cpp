@@ -216,6 +216,7 @@ FileRecord FileAnalyzer::buildRecord(const std::filesystem::directory_entry &ent
     record.size = entry.file_size();
     record.lastModified = toDateTime(entry.last_write_time());
     record.hidden = fileInfo.isHidden();
+    record.readOnly = !fileInfo.isWritable();
     return record;
 }
 
