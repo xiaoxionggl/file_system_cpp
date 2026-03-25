@@ -29,6 +29,15 @@ namespace
 {
 QString demoShowcasePath()
 {
+    const QVariant startupDirectory = QCoreApplication::instance() ? QCoreApplication::instance()->property("startupDirectory")
+                                                                   : QVariant();
+    if (startupDirectory.isValid()) {
+        const QString cliPath = startupDirectory.toString().trimmed();
+        if (!cliPath.isEmpty() && QDir(cliPath).exists()) {
+            return QDir(cliPath).absolutePath();
+        }
+    }
+
     const QString currentCandidate = QDir::current().filePath(QStringLiteral("demo_showcase"));
     if (QDir(currentCandidate).exists()) {
         return QDir(currentCandidate).absolutePath();
